@@ -41,7 +41,7 @@
     paymentTermsDays: db.settings.paymentTermsDays || 15,
     depositPercent: db.settings.depositPercent || 30,
     latePenaltyRate: db.settings.latePenaltyRate || 12.40,
-    vatMention: db.settings.vatMention || 'TVA non applicable, art. L. 223 et s. du code des impositions sur les biens et services (CIBS)',
+    vatMention: db.settings.vatMention || 'TVA non applicable, art. 293 B du CGI',
     paymentMethods: db.settings.paymentMethods || 'Virement bancaire, chèque',
     reviewLink: db.settings.reviewLink || 'https://g.page/r/CVrt87evvjdoEBM/review',
     reviewDelayDays: db.settings.reviewDelayDays ?? 3,
@@ -101,7 +101,7 @@
       <div class="card"><h2>Demandes d’avis à préparer</h2><div class="list" id="reviewsDueList"></div></div>
     </section>
     <section id="prospection" class="hidden">
-      <div class="between"><h1>Prospection – Pompes funèbres</h1><button class="primary" onclick="newProspect()">+ Ajouter un contact</button></div>
+      <div class="between"><h1>Prospection – Finistère</h1><button class="primary" onclick="newProspect()">+ Ajouter un contact</button></div>
       <div class="grid" id="prospectMetrics"></div>
       <div class="card"><div class="between"><h2>Carte du Finistère</h2><button class="small" onclick="geocodeAllProspects()">Placer / actualiser les points</button></div>
         <p class="tiny">Carte OpenStreetMap. Les points sont géolocalisés à partir de l’adresse enregistrée ; une connexion Internet est nécessaire. Le géocodage est lancé à ta demande.</p>
@@ -222,7 +222,7 @@
     return `${prefix}-${year}-${String(Math.max(0,...nums)+1).padStart(3,'0')}`;
   }
   function clientFor(id) { return db.clients.find(c => c.id === id) || null; }
-  function clientOptionsPlus() { return [{value:'',label:'— Client non associé —'}, ...db.clients.map(c=>({value:c.id,label:`${c.name}${c.phone?' — '+c.phone:''}`}))]; }
+  function clientOptionsPlus() { return [{value:'',label:'— Client non associé —'}, ...db.clients.filter(c=>!c.archived).map(c=>({value:c.id,label:`${c.name}${c.phone?' — '+c.phone:''}`}))]; }
   function paymentSum(inv) { return arr(inv.payments).reduce((sum,p)=>sum+asNum(p.amount),0); }
   function creditSum(inv) { return db.avoirs.filter(a=>a.invoiceId===inv.id).reduce((sum,a)=>sum+asNum(a.amount),0); }
   function outstanding(inv) {
@@ -586,9 +586,206 @@
     $('prospectsList').innerHTML=list.length?list.map(p=>`<div class="item"><div class="between"><b>${s(p.name)}</b><span class="prospectStatus" style="color:${statusColor[p.status]||'#aaa'};border-color:${statusColor[p.status]||'#555'}">${s(p.status||'Jamais visité')}</span></div><div class="tiny">${s(p.address)}<br>${s(p.phone)}${p.email?' · '+s(p.email):''}<br>Dernière visite : ${dateFr(p.lastVisit)} · Relance : ${dateFr(p.nextFollowUp)}</div><div class="actions"><button class="small" onclick="editProspect('${p.id}')">Fiche / notes</button><button class="small" onclick="openProspectMap('${p.id}')">Itinéraire</button><button class="small" onclick="setProspectStatus('${p.id}','Visité')">Visité</button><button class="small" onclick="setProspectStatus('${p.id}','À relancer')">Relance</button></div></div>`).join(''):'<div class="empty">Aucun contact pour ce filtre.</div>';
   };
 
+
+
+  // ===== WAKTP V3.1 — catalogue de prestations, devis détaillés, factures et cartographie =====
+  const DEFAULT_SERVICE_CATALOG = [
+    ['Débarras et évacuation','m³',0],['Tri et conditionnement des déchets','heure',0],['Nettoyage extrême','m²',0],
+    ['Nettoyage après décès','forfait',0],['Nettoyage Diogène / insalubrité','forfait',0],['Désinfection des surfaces','m²',0],
+    ['Traitement des odeurs','forfait',0],['Désodorisation professionnelle','forfait',0],['Nettoyage des sanitaires','forfait',0],
+    ['Nettoyage cuisine','forfait',0],['Nettoyage des sols et murs','m²',0],['Nettoyage mobilier','unité',0],
+    ['Évacuation en déchetterie','m³',0],['Fournitures et consommables','forfait',0],['Main-d’œuvre supplémentaire','heure',0],['Déplacement','forfait',0]
+  ].map(([label,unit,price])=>({id:uid(),label,unit,price:Number(price)}));
+  db.serviceCatalog = arr(db.serviceCatalog);
+  if(!db.serviceCatalog.length) db.serviceCatalog=DEFAULT_SERVICE_CATALOG;
+  db.clients = arr(db.clients); db.prospects=arr(db.prospects);
+  db.devis.forEach(q=>{ if(!Array.isArray(q.lines)) q.lines=[]; });
+  db.factures.forEach(f=>{ if(!Array.isArray(f.lines)) f.lines=[]; if(f.vatRate==null)f.vatRate=0; if(f.vatAmount==null)f.vatAmount=0; if(f.amountHT==null)f.amountHT=asNum(f.amount); if(f.amountTTC==null)f.amountTTC=asNum(f.amount); });
+
+  function quoteLinesFromDoc(doc){
+    if(Array.isArray(doc?.lines)&&doc.lines.length) return doc.lines.map(x=>({...x}));
+    const amount=asNum(doc?.amount);
+    return amount?[{label:doc?.description||'Prestation globale',unit:'forfait',quantity:1,unitPrice:amount,total:amount}]:[];
+  }
+  function sumLines(lines){return Math.round(lines.reduce((a,x)=>a+asNum(x.quantity)*asNum(x.unitPrice),0)*100)/100;}
+  function catalogueOptions(){return db.serviceCatalog.map(x=>`<option value="${s(x.id)}">${s(x.label)} — ${s(x.unit)}${asNum(x.price)?' · '+money(x.price):''}</option>`).join('');}
+  function quoteEditor(doc,kind){
+    const isInvoice=kind==='facture', isEdit=!!doc?.id;
+    const x=doc||{number:nextNumber(isInvoice?db.factures:db.devis,isInvoice?'FAC':'DEV'),dateIssue:DATE_NOW(),due:dueDateFrom(DATE_NOW(),db.settings.paymentTermsDays),status:isInvoice?'À payer':'Brouillon',clientType:'Particulier',schedule:`${db.settings.depositPercent||30},${100-(db.settings.depositPercent||30)}`};
+    let lines=quoteLinesFromDoc(x);
+    const section=document.querySelector('main section:not(.hidden)');
+    document.getElementById('formCard')?.remove();
+    section.insertAdjacentHTML('afterbegin',`<div class="card" id="quoteEditorCard">
+      <div class="between"><h2>${isEdit?'Modifier':'Nouveau'} ${isInvoice?'une facture':'un devis'}</h2><button class="small" type="button" id="qeClose">Fermer</button></div>
+      <form id="qeForm">
+        <div class="two"><div><label>Client</label><select name="clientId"><option value="">— Sélectionner —</option>${db.clients.filter(c=>!c.archived||c.id===x.clientId).map(c=>`<option value="${s(c.id)}" ${x.clientId===c.id?'selected':''}>${s(c.name)}${c.archived?' (archivé)':''}</option>`).join('')}</select></div><div><label>Nom du client / société</label><input name="clientName" required value="${s(x.clientName||'')}"></div></div>
+        <div class="two"><div><label>Adresse client</label><input name="clientAddress" value="${s(x.clientAddress||'')}"></div><div><label>Date d'émission</label><input name="dateIssue" type="date" value="${s(x.dateIssue||DATE_NOW())}"></div></div>
+        ${isInvoice?`<div class="two"><div><label>Date de réalisation</label><input name="serviceDate" type="date" value="${s(x.serviceDate||'')}"></div><div><label>Date d'échéance</label><input name="due" type="date" value="${s(x.due||'')}"></div></div>`:`<div class="two"><div><label>Validité du devis</label><input name="validity" type="date" value="${s(x.validity||'')}"></div><div><label>Échéancier (%)</label><input name="schedule" value="${s(x.schedule||'30,70')}"></div></div>`}
+        <label>Prestations du chantier</label><div class="tiny">Choisis une prestation prédéfinie : elle ajoute une ligne avec son prix. Tu peux modifier chaque ligne ou ajouter une prestation libre.</div>
+        <div class="row" style="gap:8px;align-items:center"><select id="qeCatalog" style="flex:1"><option value="">Ajouter une prestation du catalogue…</option>${catalogueOptions()}</select><button class="small" type="button" id="qeAdd">Ajouter</button><button class="small" type="button" id="qeManual">+ Libre</button></div>
+        <div id="qeLines" class="list" style="margin-top:10px"></div>
+        <div class="card" style="margin-top:12px"><div class="between"><span>Total HT</span><b id="qeHT">0,00 €</b></div><div class="between"><span>TVA (franchise en base : 0 %)</span><b id="qeVAT">0,00 €</b></div><div class="between"><b>Total TTC</b><b id="qeTTC">0,00 €</b></div><div class="tiny">TVA non applicable, art. 293 B du CGI. Les montants HT et TTC sont identiques tant que WAKTP bénéficie de la franchise en base.</div></div>
+        ${isInvoice?`<label>Mode de règlement</label><select name="paymentMethod"><option>Virement bancaire</option><option>Chèque</option><option>Espèces</option><option>Carte bancaire</option></select>`:`<label>Statut</label><select name="status">${['Brouillon','Envoyé','En attente','Relance','Accepté','Refusé'].map(v=>`<option ${x.status===v?'selected':''}>${v}</option>`).join('')}</select>`}
+        <label>Notes ${isInvoice?'internes':''}</label><textarea name="notes">${s(x.notes||'')}</textarea>
+        <div class="actions"><button class="primary" type="submit">Enregistrer ${isInvoice?'la facture':'le devis'}</button></div>
+      </form></div>`);
+    const root=$('quoteEditorCard'), lineBox=$('qeLines');
+    function drawLines(){
+      lineBox.innerHTML=lines.map((l,i)=>`<div class="item qeLine" data-i="${i}"><div class="between"><b>Ligne ${i+1}</b><button type="button" class="small danger" data-remove="${i}">Supprimer</button></div><label>Désignation</label><input data-k="label" value="${s(l.label||'')}" required><div class="two"><div><label>Unité</label><input data-k="unit" value="${s(l.unit||'forfait')}"></div><div><label>Quantité</label><input data-k="quantity" type="number" min="0" step="0.01" value="${s(l.quantity??1)}"></div></div><div class="two"><div><label>Prix unitaire (€)</label><input data-k="unitPrice" type="number" min="0" step="0.01" value="${s(l.unitPrice??0)}"></div><div><label>Total ligne</label><b class="qeLineTotal">${money(asNum(l.quantity)*asNum(l.unitPrice))}</b></div></div></div>`).join('')||'<div class="empty">Aucune prestation. Ajoute une ligne pour commencer.</div>';
+      updateTotals();
+    }
+    function updateTotals(){const total=sumLines(lines);$('qeHT').textContent=money(total);$('qeVAT').textContent=money(0);$('qeTTC').textContent=money(total);}
+    function readRows(){lineBox.querySelectorAll('.qeLine').forEach(el=>{const i=Number(el.dataset.i);el.querySelectorAll('[data-k]').forEach(inp=>{const k=inp.dataset.k;lines[i][k]=['quantity','unitPrice'].includes(k)?asNum(inp.value):inp.value;});const total=asNum(lines[i].quantity)*asNum(lines[i].unitPrice);el.querySelector('.qeLineTotal').textContent=money(total);});updateTotals();}
+    function addLine(line){readRows();lines.push({...line,quantity:line.quantity??1,unitPrice:asNum(line.unitPrice)});drawLines();}
+    drawLines();
+    lineBox.addEventListener('input',readRows);
+    lineBox.addEventListener('click',e=>{const b=e.target.closest('[data-remove]');if(b){readRows();lines.splice(Number(b.dataset.remove),1);drawLines();}});
+    $('qeAdd').onclick=()=>{const id=$('qeCatalog').value;const item=db.serviceCatalog.find(z=>z.id===id);if(!item)return;addLine({label:item.label,unit:item.unit,quantity:1,unitPrice:asNum(item.price)});$('qeCatalog').value='';};
+    $('qeManual').onclick=()=>addLine({label:'Prestation personnalisée',unit:'forfait',quantity:1,unitPrice:0});
+    $('qeClose').onclick=()=>root.remove();
+    $('qeForm').onsubmit=e=>{e.preventDefault();readRows();if(!lines.length){alert('Ajoute au moins une prestation.');return;}if(lines.some(l=>!String(l.label||'').trim()||asNum(l.quantity)<=0)){alert('Vérifie les désignations et quantités.');return;}
+      const d=Object.fromEntries(new FormData(e.target));const c=d.clientId?clientFor(d.clientId):null;const amount=sumLines(lines);
+      const common={...d,clientName:d.clientName||c?.name||'',clientAddress:d.clientAddress||c?.address||'',clientType:c?.type||x.clientType||'Particulier',clientSiren:c?.siren||x.clientSiren||'',lines:lines.map(l=>({...l,total:Math.round(asNum(l.quantity)*asNum(l.unitPrice)*100)/100})),amount,amountHT:amount,vatRate:0,vatAmount:0,amountTTC:amount,description:lines.map(l=>`${l.label} — ${l.quantity} ${l.unit} × ${money(l.unitPrice)}`).join('\n')};
+      if(isInvoice){
+        if(isEdit){Object.assign(x,common,{number:x.number});}
+        else db.factures.push({id:uid(),number:nextNumber(db.factures,'FAC'),...common,payments:[],created:new Date().toISOString(),status:'À payer',kind:'Facture'});
+      }else{
+        if(isEdit){Object.assign(x,common,{number:x.number});}
+        else db.devis.push({id:uid(),number:nextNumber(db.devis,'DEV'),...common,created:new Date().toISOString(),followUps:[]});
+      }
+      root.remove();save();render();
+    };
+  }
+  window.newDevis=function(amount){showTab('devis');const q=amount?{amount:Number(amount),description:'Estimation issue du calculateur',lines:[{label:'Prestation estimée',unit:'forfait',quantity:1,unitPrice:Number(amount),total:Number(amount)}]}:null;quoteEditor(q,'devis');};
+  window.editQuote=function(id){const q=db.devis.find(v=>v.id===id);if(q){showTab('devis');quoteEditor(q,'devis');}};
+  const previousEditDoc=window.editDoc;
+  window.editDoc=function(type,id){if(type==='factures'){const f=db.factures.find(v=>v.id===id);if(f){showTab('factures');quoteEditor(f,'facture');}return;}if(previousEditDoc)previousEditDoc(type,id);};
+  window.newFacture=function(){showTab('factures');quoteEditor(null,'facture');};
+  window.invoiceFromQuote=function(id){
+    const q=db.devis.find(v=>v.id===id);if(!q)return;
+    const schedule=String(q.schedule||`${db.settings.depositPercent||30},${100-(db.settings.depositPercent||30)}`).split(',').map(v=>Number(v.trim())).filter(v=>v>0);
+    if(Math.round(schedule.reduce((a,b)=>a+b,0))!==100){alert('L’échéancier du devis doit totaliser 100 %.');return;}
+    const linked=db.factures.filter(f=>f.quoteId===id);const index=linked.length;if(index>=schedule.length){alert('Toutes les étapes du devis sont déjà facturées.');return;}
+    if(q.status!=='Accepté'&&!confirm('Le devis n’est pas marqué comme accepté. Créer quand même la facture ?'))return;
+    const total=asNum(q.amount);const prior=linked.reduce((a,f)=>a+asNum(f.amount),0);const stage=Math.round(total*schedule[index])/100;const amount=Math.max(0,Math.min(stage,total-prior));if(amount<=0){alert('Le solde est déjà facturé.');return;}
+    const factor=total?amount/total:0;const lines=quoteLinesFromDoc(q).map(l=>({...l,quantity:asNum(l.quantity)*factor,total:asNum(l.total??asNum(l.quantity)*asNum(l.unitPrice))*factor}));
+    db.factures.push({id:uid(),number:nextNumber(db.factures,'FAC'),quoteId:id,stageIndex:index,stagePercent:schedule[index],kind:index===0?'Acompte':index===schedule.length-1?'Solde':'Situation',clientId:q.clientId||'',clientName:q.clientName,clientType:q.clientType||'Particulier',clientSiren:q.clientSiren||'',clientAddress:q.clientAddress,lines,amount,amountHT:amount,vatRate:0,vatAmount:0,amountTTC:amount,description:`Facturation ${index+1}/${schedule.length} du devis ${q.number}\n`+lines.map(l=>`${l.label} — ${l.quantity} ${l.unit}`).join('\n'),dateIssue:DATE_NOW(),due:dueDateFrom(DATE_NOW(),db.settings.paymentTermsDays),paymentMethod:'Virement bancaire',payments:[],status:'À payer',created:new Date().toISOString()});
+    save();showTab('factures');
+  };
+  window.printDoc=function(type,id){
+    const x=db[type].find(v=>v.id===id);if(!x)return;const isInvoice=type==='factures';const lines=quoteLinesFromDoc(x);const total=asNum(x.amount);const rows=lines.map(l=>`<tr><td>${s(l.label)}</td><td>${s(l.quantity??1)} ${s(l.unit||'')}</td><td style="text-align:right">${money(l.unitPrice)}</td><td style="text-align:right">${money(asNum(l.quantity??1)*asNum(l.unitPrice))}</td></tr>`).join('');
+    $('printArea').innerHTML=`<div style="font-family:Arial;color:#111;padding:28px;max-width:850px;margin:auto"><h1 style="letter-spacing:5px">WAKTP</h1><p>${s(db.settings.legalName||'Benoît Bergot – Entrepreneur individuel')}<br>${s(db.settings.companyAddress||'')}<br>${s(db.settings.companyEmail||'')} · ${s(db.settings.companyPhone||'')}<br>SIRET : ${s(db.settings.companySiret||'')}</p><hr><h2>${isInvoice?'FACTURE':'DEVIS'} ${s(x.number)}</h2><p><b>Client :</b> ${s(x.clientName)}<br>${s(x.clientAddress||'')}<br>Date : ${dateFr(x.dateIssue||DATE_NOW())}</p><table style="width:100%;border-collapse:collapse;margin-top:30px"><thead><tr><th style="text-align:left;border-bottom:1px solid #333">Prestation</th><th style="text-align:left;border-bottom:1px solid #333">Qté</th><th style="text-align:right;border-bottom:1px solid #333">Prix unitaire</th><th style="text-align:right;border-bottom:1px solid #333">Total</th></tr></thead><tbody>${rows}</tbody></table><div style="margin:28px 0 0 auto;max-width:300px"><p>Total HT : <b>${money(total)}</b></p><p>TVA (0 %) : <b>${money(0)}</b></p><h2>Total TTC : ${money(total)}</h2></div><p style="margin-top:30px">TVA non applicable, art. 293 B du CGI.</p>${isInvoice?`<p>Échéance : ${dateFr(x.due)}<br>Règlement : ${s(x.paymentMethod||'Virement bancaire')}</p>${db.settings.iban?`<p>IBAN : ${s(db.settings.iban)} · BIC : ${s(db.settings.bic||'')}</p>`:''}`:''}<p style="margin-top:55px;font-size:11px;color:#555">${s(x.notes||'')}</p></div>`;
+    $('printArea').classList.remove('hidden');window.print();$('printArea').classList.add('hidden');
+  };
+
+  // Suppression client sécurisée : archivage si des documents ou chantiers le référencent.
+  window.deleteClient=function(id){const c=clientFor(id);if(!c)return;const linked=db.dossiers.some(v=>v.clientId===id)||db.devis.some(v=>v.clientId===id)||db.factures.some(v=>v.clientId===id);if(linked){if(!confirm(`Ce client est lié à des dossiers, devis ou factures. L’archiver ? L’historique sera conservé et le client ne sera plus proposé pour les nouveaux documents.`))return;c.archived=true;c.archivedAt=new Date().toISOString();}else{if(!confirm(`Supprimer définitivement le client ${c.name} ?`))return;db.clients=db.clients.filter(v=>v.id!==id);}save();render();};
+  window.editClient=function(id){const c=clientFor(id);if(!c)return;modalForm('Modifier client',[{name:'type',label:'Type de client',type:'select',options:[{value:'Particulier',label:'Particulier'},{value:'Professionnel',label:'Professionnel'}]},{name:'name',label:'Nom / société',required:true},{name:'siren',label:'SIREN du client professionnel'},{name:'phone',label:'Téléphone'},{name:'email',label:'Email',type:'email'},{name:'address',label:'Adresse complète'},{name:'notes',label:'Notes',type:'textarea'}],c,d=>Object.assign(c,d));};
+  window.restoreClient=function(id){const c=clientFor(id);if(c){c.archived=false;delete c.archivedAt;save();render();}};
+
+  // Catalogue modifiable depuis un panneau dédié dans l'onglet Devis.
+  function ensureCatalogPanel(){const section=$('devis');if(!section||$('serviceCatalogPanel'))return;section.insertAdjacentHTML('beforeend',`<div class="card" id="serviceCatalogPanel"><div class="between"><h2>Catalogue des prestations WAKTP</h2><button class="small" id="addCatalogItem">+ Ajouter</button></div><p class="tiny">Les prix ci-dessous sont tes prix de vente HT à définir. Le catalogue est enregistré sur cet appareil.</p><div id="serviceCatalogList" class="list"></div></div>`);$('addCatalogItem').onclick=()=>modalForm('Ajouter une prestation',[{name:'label',label:'Nom de la prestation',required:true},{name:'unit',label:'Unité (forfait, m², m³, heure, unité)',required:true},{name:'price',label:'Prix unitaire (€)',type:'number',required:true}],{unit:'forfait',price:0},d=>db.serviceCatalog.push({id:uid(),label:d.label,unit:d.unit,price:asNum(d.price)}));}
+  function renderCatalog(){ensureCatalogPanel();if(!$('serviceCatalogList'))return;$('serviceCatalogList').innerHTML=db.serviceCatalog.map(x=>`<div class="item"><div class="between"><b>${s(x.label)}</b><b>${money(x.price)} / ${s(x.unit)}</b></div><div class="actions"><button class="small" onclick="editCatalogItem('${x.id}')">Modifier</button><button class="small danger" onclick="deleteCatalogItem('${x.id}')">Supprimer</button></div></div>`).join('');}
+  window.editCatalogItem=function(id){const x=db.serviceCatalog.find(v=>v.id===id);if(!x)return;modalForm('Modifier prestation',[{name:'label',label:'Nom',required:true},{name:'unit',label:'Unité',required:true},{name:'price',label:'Prix unitaire (€)',type:'number',required:true}],x,d=>Object.assign(x,{label:d.label,unit:d.unit,price:asNum(d.price)}));};
+  window.deleteCatalogItem=function(id){if(confirm('Supprimer cette prestation du catalogue ? Les devis déjà enregistrés ne seront pas modifiés.')){db.serviceCatalog=db.serviceCatalog.filter(v=>v.id!==id);save();render();}};
+
+  // Élargissement des données de prospection sans écraser les fiches et notes existantes.
+  const extraFuneral = [
+    ['Pompes Funèbres Poulichot – Morlaix (La Vierge Noire)','Rue du Cosquer, La Vierge Noire, 29600 Morlaix','02 98 88 00 88'],
+    ['Pompes Funèbres Poulichot – Morlaix (Kersaint-Gilly)','Rue de Kersaint-Gilly, 29600 Morlaix','02 98 88 00 88'],
+    ['Pompes Funèbres Poulichot – Plougonven','ZA de Ker Etienne, 29640 Plougonven','02 98 88 00 88'],
+    ['Pompes Funèbres Poulichot – Guerlesquin','Centre commercial Ar Roudour, 29650 Guerlesquin','02 98 88 00 88'],
+    ['Pompes Funèbres Poulichot / Iwan Etienne – Le Faou','8 Place Saint-Joseph, 29590 Le Faou','02 98 86 60 60'],
+    ['Pompes Funèbres Poulichot / Iwan Etienne – Hanvec','Route d’Irvillac, 29460 Hanvec','02 98 86 60 60'],
+    ['Pompes Funèbres Poulichot / Iwan Etienne – Pont-de-Buis','3 Route du Belvédère, 29590 Pont-de-Buis-lès-Quimerch','02 98 86 60 60'],
+    ['Pompes Funèbres Gouriou','1 Place de la Gare, 29233 Cléder',''],
+    ['Pompes Funèbres Bodiger – Plougastel','6 Rue du Château d’Eau, 29470 Plougastel-Daoulas','02 98 40 25 80'],
+    ['Pompes Funèbres Bodiger – Daoulas','5 Route de Quimper, 29460 Daoulas',''],
+    ['Pompes Funèbres Bodiger – Dirinon','Le Stum, 29460 Dirinon',''],
+    ['Pompes Funèbres Le Boedec – Pleyben','34 Rue de Trésiguidy, 29190 Pleyben',''],
+    ['Pompes Funèbres Le Boedec – Châteauneuf-du-Faou','ZI de Croas Leneven, 29520 Châteauneuf-du-Faou',''],
+    ['Pompes Funèbres Le Boedec – Briec','2 Grand’Place, 29510 Briec','']
+  ];
+  const lawPoints = [
+    ['Gendarmerie nationale – Saint-Renan','5 Route de Plouzané, 29290 Saint-Renan','02 98 84 21 13','gendarmerie'],
+    ['Gendarmerie nationale – Landerneau','14 Rue Henri Dunant, 29800 Landerneau','02 98 85 00 82','gendarmerie'],
+    ['Gendarmerie nationale – Fouesnant','2 Route de Bénodet, 29170 Fouesnant','02 98 56 00 11','gendarmerie'],
+    ['Gendarmerie nationale – Plogastel-Saint-Germain','1 Rue Stang Keleron, 29710 Plogastel-Saint-Germain','02 98 54 58 65','gendarmerie'],
+    ['Gendarmerie nationale – Briec','55 Route de Landudal, 29510 Briec','02 98 57 93 13','gendarmerie'],
+    ['Gendarmerie nationale – Locronan','1 Rue des Bruyères, 29180 Locronan','02 98 91 70 01','gendarmerie'],
+    ['Gendarmerie nationale – Châteaulin','Rue de Coatigrac’h, 29150 Châteaulin','02 98 86 10 35','gendarmerie'],
+    ['Gendarmerie nationale – Pont-Aven','2 Cité de Kerentrech, 29930 Pont-Aven','02 98 06 07 28','gendarmerie'],
+    ['Gendarmerie nationale – Pont-l’Abbé','17 Rue Guy Le Garrec, 29120 Pont-l’Abbé','','gendarmerie'],
+    ['Gendarmerie nationale – Châteauneuf-du-Faou','Rue de Quimper, 29520 Châteauneuf-du-Faou','02 98 81 70 12','gendarmerie'],
+    ['Gendarmerie nationale – Quimper (groupement)','12 Place de la Tour d’Auvergne, 29000 Quimper','','gendarmerie'],
+    ['Commissariat de police – Brest','15 Rue Colbert, 29200 Brest','02 21 09 53 60','police'],
+    ['Commissariat de police – Brest Bellevue','Place Napoléon III, 29200 Brest','02 21 09 56 32','police'],
+    ['Commissariat de police – Quimper','3 Rue Théodore Le Hars, 29000 Quimper','02 90 41 35 50','police'],
+    ['Commissariat de police – Morlaix','17 Place Charles de Gaulle, 29600 Morlaix','02 21 09 56 77','police'],
+    ['Commissariat de police – Concarneau','1 Avenue de la Gare, 29900 Concarneau','02 90 41 33 80','police']
+  ];
+  function addProspectIfMissing(name,address,phone,category='funeral'){
+    const key=(name+' '+address).toLocaleLowerCase('fr').replace(/[^a-z0-9]+/g,'');
+    if(db.prospects.some(p=>((p.name+' '+p.address).toLocaleLowerCase('fr').replace(/[^a-z0-9]+/g,''))===key))return;
+    db.prospects.push({id:uid(),name,address,phone:phone||'',email:'',status:'Jamais visité',lastVisit:'',nextFollowUp:'',notes:'Adresse issue d’une source publique ; à vérifier avant déplacement.',lat:null,lon:null,category,created:new Date().toISOString(),source:'Recherche publique – décembre 2026'});
+  }
+  extraFuneral.forEach(([n,a,t])=>addProspectIfMissing(n,a,t,'funeral'));
+  lawPoints.forEach(([n,a,t,c])=>addProspectIfMissing(n,a,t,c));
+
+  // Refonte des points : étoiles dédiées pour les services de police et gendarmerie.
+  let lawLayer=null;
+  function renderMapMarkersV3(){
+    if(!markerLayer)return;markerLayer.clearLayers();if(!lawLayer)lawLayer=L.layerGroup().addTo(prospectMap);else lawLayer.clearLayers();
+    for(const p of db.prospects){if(p.lat==null||p.lon==null||!Number.isFinite(Number(p.lat))||!Number.isFinite(Number(p.lon)))continue;
+      if(p.category==='police'||p.category==='gendarmerie'){
+        const star=L.divIcon({className:'waktp-law-star',html:'<span style="display:block;color:#f59e0b;font-size:25px;text-shadow:0 1px 3px #111;line-height:25px">★</span>',iconSize:[26,26],iconAnchor:[13,13]});
+        L.marker([Number(p.lat),Number(p.lon)],{icon:star}).addTo(lawLayer).bindPopup(`<b>${s(p.name)}</b><br>${s(p.address)}<br>${s(p.phone)}<br><span>${p.category==='police'?'Commissariat / police':'Gendarmerie'}</span><br><button onclick="editProspect('${p.id}')">Ouvrir la fiche</button>`);
+      }else{
+        const color=statusColor[p.status]||'#818892';L.circleMarker([Number(p.lat),Number(p.lon)],{radius:8,color,fillColor:color,fillOpacity:.9,weight:2}).addTo(markerLayer).bindPopup(`<b>${s(p.name)}</b><br>${s(p.address)}<br><span>${s(p.status)}</span><br><button onclick="editProspect('${p.id}')">Ouvrir la fiche</button>`);
+      }
+    }
+    const pts=db.prospects.filter(p=>p.lat!=null&&p.lon!=null&&Number.isFinite(Number(p.lat))&&Number.isFinite(Number(p.lon)));
+    if(pts.length)prospectMap.fitBounds(L.latLngBounds(pts.map(p=>[Number(p.lat),Number(p.lon)])).pad(.12));
+  }
+  // Rebind after the existing map functions have been declared.
+  const oldRenderMapMarkers=renderMapMarkers;
+  renderMapMarkers=renderMapMarkersV3;
+  window.refreshProspectMap=async function(){
+    await ensureMap();
+    const pending=db.prospects.filter(p=>p.lat==null||p.lon==null||!Number.isFinite(Number(p.lat))||!Number.isFinite(Number(p.lon)));
+    let done=0,failed=0;
+    for(const p of pending){
+      const progress=$('mapProgress');if(progress)progress.textContent=`Géolocalisation ${done+1}/${pending.length} : ${p.name}`;
+      try{const u='https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q='+encodeURIComponent(p.address+', France');const r=await fetch(u,{headers:{'Accept-Language':'fr'}});if(r.ok){const a=await r.json();if(a[0]){p.lat=Number(a[0].lat);p.lon=Number(a[0].lon);}else failed++;}else failed++;}catch(e){failed++;}
+      done++;renderMapMarkersV3();await new Promise(resolve=>setTimeout(resolve,1100));
+    }
+    save();renderMapMarkersV3();const placed=db.prospects.filter(p=>p.lat!=null&&p.lon!=null&&Number.isFinite(Number(p.lat))&&Number.isFinite(Number(p.lon))).length;
+    if($('mapProgress'))$('mapProgress').textContent=`${placed} point(s) affichable(s) sur ${db.prospects.length} · ${failed} adresse(s) non géocodée(s). Les fiches restent dans la liste.`;
+  };
+  window.geocodeAllProspects=window.refreshProspectMap;
+  // Légende et filtres de catégories, compteur réel des points affichés.
+  const prospectSection=$('prospection');if(prospectSection){
+    const legend=prospectSection.querySelector('#prospectMap')?.parentElement;
+    if(legend&&!$('mapLegendV3'))legend.insertAdjacentHTML('beforeend',`<div id="mapLegendV3" class="row" style="gap:14px;flex-wrap:wrap;margin-top:10px"><span class="tiny"><b style="color:#60a5fa">●</b> Pompes funèbres</span><span class="tiny"><b style="color:#f59e0b">★</b> Gendarmeries / commissariats</span><label class="tiny"><input type="checkbox" id="showFuneral" checked> Pompes funèbres</label><label class="tiny"><input type="checkbox" id="showLaw" checked> Police / gendarmerie</label></div>`);
+    $('showFuneral')?.addEventListener('change',()=>{if(markerLayer)prospectMap.removeLayer(markerLayer);if($('showFuneral').checked)markerLayer.addTo(prospectMap);});
+    $('showLaw')?.addEventListener('change',()=>{if(lawLayer)prospectMap.removeLayer(lawLayer);if($('showLaw').checked&&lawLayer)lawLayer.addTo(prospectMap);});
+    const b=prospectSection.querySelector('button[onclick="geocodeAllProspects()"]');if(b)b.textContent='Actualiser / géolocaliser tous les points manquants';
+  }
+  // Les fiches d'organismes publics sont dans le même fichier, avec catégorie dédiée.
+  const oldRenderProspects=window.renderProspects;
+  window.renderProspects=function(){
+    if(typeof oldRenderProspects==='function')oldRenderProspects();
+    const count=$('prospectCount');if(count){const mapped=db.prospects.filter(p=>p.lat!=null&&p.lon!=null).length;count.textContent=`${db.prospects.length} établissements · ${mapped} sur la carte`+(db.prospects.length-mapped?` · ${db.prospects.length-mapped} à géocoder`:'');}
+    const list=$('prospectsList');if(list){list.querySelectorAll('.item').forEach((el)=>{const title=el.querySelector('b');const p=db.prospects.find(x=>x.name===title?.textContent);if(p&&(p.category==='police'||p.category==='gendarmerie')){const tag=document.createElement('span');tag.className='badge';tag.textContent=p.category==='police'?'Police':'Gendarmerie';title?.parentElement?.appendChild(tag);}});}
+  };
+  // Client archivé : il reste visible et restaurable, mais n'est plus proposé dans les nouveaux documents.
+  const oldRenderPlus=renderPlus;
+  renderPlus=function(){oldRenderPlus();if($('clientsList'))$('clientsList').innerHTML=db.clients.length?db.clients.map(c=>`<div class="item"><div class="between"><b>${s(c.name)}</b><span class="badge">${s(c.type||'Particulier')}${c.archived?' · Archivé':''}</span></div><div class="tiny">${s(c.phone)} · ${s(c.email)}<br>${s(c.address)}${c.siren?'<br>SIREN : '+s(c.siren):''}</div><div class="actions"><button class="small" onclick="editClient('${c.id}')">Modifier</button>${c.archived?`<button class="small" onclick="restoreClient('${c.id}')">Restaurer</button>`:`<button class="small danger" onclick="deleteClient('${c.id}')">Supprimer</button>`}</div></div>`).join(''):'<div class="empty">Aucun client enregistré.</div>';renderCatalog();};
+
+
   // Sauvegarde : export complet, restauration avec validation et sauvegarde locale de secours.
   window.exportData = function() {
-    const payload={...db,exportedAt:new Date().toISOString(),appVersion:'3.0'};
+    const payload={...db,exportedAt:new Date().toISOString(),appVersion:'3.1'};
     const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
     const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='WAKTP-sauvegarde-'+DATE_NOW()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
   };
@@ -627,7 +824,7 @@
     // Factures : solde réel tenant compte des règlements partiels et avoirs.
     db.factures.forEach(refreshInvoiceStatus);
     if($('facturesList'))$('facturesList').innerHTML=(db.factures.length||db.avoirs.length)?[
-      ...db.factures.map(inv=>`<div class="item"><div class="between"><b>${s(inv.number)} · ${s(inv.clientName)}</b><b>${money(inv.amount)}</b></div><div class="tiny">${s(inv.kind||'Facture')} · ${s(inv.status)} · Émise : ${dateFr(inv.dateIssue||inv.created?.slice(0,10))} · Échéance : ${dateFr(inv.due)}<br>${s(inv.description)}<br>Réglé : ${money(paymentSum(inv))} · Avoirs : ${money(creditSum(inv))} · <b>Reste : ${money(outstanding(inv))}</b></div><div class="actions"><button class="small" onclick="registerPayment('${inv.id}')">Ajouter règlement</button><button class="small" onclick="printDoc('factures','${inv.id}')">PDF facture</button><button class="small" onclick="createCreditNote('${inv.id}')">Créer un avoir</button></div></div>`),
+      ...db.factures.map(inv=>`<div class="item"><div class="between"><b>${s(inv.number)} · ${s(inv.clientName)}</b><b>${money(inv.amountTTC??inv.amount)}</b></div><div class="tiny">HT : ${money(inv.amountHT??inv.amount)} · TVA : ${money(inv.vatAmount||0)} · TTC : ${money(inv.amountTTC??inv.amount)}<br>${s(inv.kind||'Facture')} · ${s(inv.status)} · Émise : ${dateFr(inv.dateIssue||inv.created?.slice(0,10))} · Échéance : ${dateFr(inv.due)}<br>${s(inv.description)}<br>Réglé : ${money(paymentSum(inv))} · Avoirs : ${money(creditSum(inv))} · <b>Reste : ${money(outstanding(inv))}</b></div><div class="actions"><button class="small" onclick="registerPayment('${inv.id}')">Ajouter règlement</button><button class="small" onclick="printDoc('factures','${inv.id}')">PDF facture</button><button class="small" onclick="createCreditNote('${inv.id}')">Créer un avoir</button></div></div>`),
       ...db.avoirs.map(a=>`<div class="item"><div class="between"><b>${s(a.number)} · AVOIR</b><b>${money(a.amount)}</b></div><div class="tiny">Client : ${s(a.clientName)} · Émis : ${dateFr(a.dateIssue)}<br>${s(a.description)}<br>Facture d’origine : ${s(db.factures.find(f=>f.id===a.invoiceId)?.number||'non trouvée')}</div><div class="actions"><button class="small" onclick="printDoc('avoirs','${a.id}')">PDF avoir</button></div></div>`)
     ].join(''):'<div class="empty">Aucune facture enregistrée.</div>';
 
