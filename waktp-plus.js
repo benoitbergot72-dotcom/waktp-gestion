@@ -218,7 +218,7 @@
   // Génération de numéros par série et année ; ne dépend pas du nombre d’éléments supprimés.
   function nextNumber(collection, prefix) {
     const year = new Date().getFullYear();
-    const nums = arr(collection).map(x => String(x.number || '')).filter(n => n.startsWith(`${prefix}-${year}-`)).map(n => Number(n.split('-').pop())).filter(Number.isFinite);
+    const nums = [...arr(collection).map(x => String(x.number || '')), ...arr(db.settings.deletedDocumentNumbers)].filter(n => n.startsWith(`${prefix}-${year}-`)).map(n => Number(n.split('-').pop())).filter(Number.isFinite);
     return `${prefix}-${year}-${String(Math.max(0,...nums)+1).padStart(3,'0')}`;
   }
   function clientFor(id) { return db.clients.find(c => c.id === id) || null; }
@@ -545,7 +545,7 @@
     const el=$('prospectMap');if(!el)return;
     try {
       await loadLeaflet();
-      if(!prospectMap){el.innerHTML='';prospectMap=L.map(el).setView([48.25,-4.35],9);L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap'}).addTo(prospectMap);markerLayer=L.layerGroup().addTo(prospectMap);}
+      if(!prospectMap){el.innerHTML='';prospectMap=L.map(el).setView([48.25,-4.35],9);window.waktpProspectMap=()=>prospectMap;L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap'}).addTo(prospectMap);markerLayer=L.layerGroup().addTo(prospectMap);}
       setTimeout(()=>prospectMap.invalidateSize(),150);
       renderMapMarkers();
     } catch(e) { el.innerHTML='<div class="empty">Carte indisponible : vérifie la connexion Internet. Le fichier de prospection reste accessible ci-dessous.</div>'; }
@@ -555,7 +555,7 @@
     for(const p of db.prospects){if(p.lat==null||p.lon==null||!Number.isFinite(Number(p.lat))||!Number.isFinite(Number(p.lon)))continue;
       const color=statusColor[p.status]||'#818892';
       const marker=L.circleMarker([Number(p.lat),Number(p.lon)],{radius:8,color,fillColor:color,fillOpacity:.9,weight:2}).addTo(markerLayer);
-      marker.bindPopup(`<b>${s(p.name)}</b><br>${s(p.address)}<br><span>${s(p.status)}</span><br><button onclick="editProspect('${p.id}')">Ouvrir la fiche</button>`);
+      marker.bindPopup(`<b>${s(p.name)}</b><br>${s(p.address)}<br><span>${s(p.status)}</span><br><button onclick="editProspect('${p.id}')">Ouvrir la fiche</button> <button onclick="addProspectToRoute('${p.id}')">Ajouter au trajet</button>`);
     }
     const points=db.prospects.filter(p=>p.lat!=null&&p.lon!=null&&Number.isFinite(Number(p.lat))&&Number.isFinite(Number(p.lon)));
     if(points.length){const bounds=L.latLngBounds(points.map(p=>[Number(p.lat),Number(p.lon)]));prospectMap.fitBounds(bounds.pad(.12));}
@@ -739,9 +739,9 @@
     for(const p of db.prospects){if(p.lat==null||p.lon==null||!Number.isFinite(Number(p.lat))||!Number.isFinite(Number(p.lon)))continue;
       if(p.category==='police'||p.category==='gendarmerie'){
         const star=L.divIcon({className:'waktp-law-star',html:'<span style="display:block;color:#f59e0b;font-size:25px;text-shadow:0 1px 3px #111;line-height:25px">★</span>',iconSize:[26,26],iconAnchor:[13,13]});
-        L.marker([Number(p.lat),Number(p.lon)],{icon:star}).addTo(lawLayer).bindPopup(`<b>${s(p.name)}</b><br>${s(p.address)}<br>${s(p.phone)}<br><span>${p.category==='police'?'Commissariat / police':'Gendarmerie'}</span><br><button onclick="editProspect('${p.id}')">Ouvrir la fiche</button>`);
+        L.marker([Number(p.lat),Number(p.lon)],{icon:star}).addTo(lawLayer).bindPopup(`<b>${s(p.name)}</b><br>${s(p.address)}<br>${s(p.phone)}<br><span>${p.category==='police'?'Commissariat / police':'Gendarmerie'}</span><br><button onclick="editProspect('${p.id}')">Ouvrir la fiche</button> <button onclick="addProspectToRoute('${p.id}')">Ajouter au trajet</button>`);
       }else{
-        const color=statusColor[p.status]||'#818892';L.circleMarker([Number(p.lat),Number(p.lon)],{radius:8,color,fillColor:color,fillOpacity:.9,weight:2}).addTo(markerLayer).bindPopup(`<b>${s(p.name)}</b><br>${s(p.address)}<br><span>${s(p.status)}</span><br><button onclick="editProspect('${p.id}')">Ouvrir la fiche</button>`);
+        const color=statusColor[p.status]||'#818892';L.circleMarker([Number(p.lat),Number(p.lon)],{radius:8,color,fillColor:color,fillOpacity:.9,weight:2}).addTo(markerLayer).bindPopup(`<b>${s(p.name)}</b><br>${s(p.address)}<br><span>${s(p.status)}</span><br><button onclick="editProspect('${p.id}')">Ouvrir la fiche</button> <button onclick="addProspectToRoute('${p.id}')">Ajouter au trajet</button>`);
       }
     }
     const pts=db.prospects.filter(p=>p.lat!=null&&p.lon!=null&&Number.isFinite(Number(p.lat))&&Number.isFinite(Number(p.lon)));
